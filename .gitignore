@@ -1,0 +1,14 @@
+# macOS / editor
+.DS_Store
+*.swp
+*~
+
+# WorkBuddy session artifacts
+*.miora
+
+# Archived (superseded) concept renders, large binaries
+concepts/archive_v1/
+
+# Local QA / temp
+node_modules/
+tmp/

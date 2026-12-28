@@ -1,0 +1,1030 @@
+/* 《森林温泉旅馆 · 夏日海岛篇》道具与动物资产模块 (Three.js r128) */
+(function (global) {
+  'use strict';
+
+  var THREE = global.THREE;
+  var FSI = global.FSI = global.FSI || {};
+  var P = (FSI.CONFIG && FSI.CONFIG.palette) || {};
+
+  // ---------------------------------------------------------------------------
+  // 基础工具：哑光黏土材质 / 几何 / 组合
+  // ---------------------------------------------------------------------------
+  var matCache = {};
+  function mat(color, roughness, opts) {
+    if (color && color.isMaterial) return color;
+    var r = roughness === undefined ? 0.86 : roughness;
+    var key = color + '|' + r + '|' + (opts ? JSON.stringify(opts) : '');
+    if (!matCache[key]) {
+      var p = { color: color, roughness: r, metalness: 0 };
+      if (opts) for (var k in opts) if (Object.prototype.hasOwnProperty.call(opts, k)) p[k] = opts[k];
+      matCache[key] = new THREE.MeshStandardMaterial(p);
+    }
+    return matCache[key];
+  }
+  function clay(color) { return mat(color, 0.86); }
+  function glass(color) { return mat(color, 0.78, { transparent: true, opacity: 0.55 }); }
+  function foam(color) { return mat(color, 0.88, { transparent: true, opacity: 0.68 }); }
+
+  function add(parent, geo, material, x, y, z, rx, ry, rz) {
+    var m = new THREE.Mesh(geo, mat(material));
+    m.position.set(x || 0, y || 0, z || 0);
+    if (rx || ry || rz) m.rotation.set(rx || 0, ry || 0, rz || 0);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    parent.add(m);
+    return m;
+  }
+  function group(parent, x, y, z) {
+    var g = new THREE.Group();
+    g.position.set(x || 0, y || 0, z || 0);
+    if (parent) parent.add(g);
+    return g;
+  }
+  function ellipGeo(rx, ry, rz, ws, hs) {
+    var g = new THREE.SphereGeometry(1, ws || 14, hs || 10);
+    g.scale(rx, ry, rz);
+    return g;
+  }
+  function ellip(parent, color, rx, ry, rz, x, y, z, rxr, ryr, rzr) {
+    return add(parent, ellipGeo(rx, ry, rz), color, x, y, z, rxr, ryr, rzr);
+  }
+  function cylGeo(rt, rb, h, seg, open) {
+    return new THREE.CylinderGeometry(rt, rb, h, seg || 16, 1, !!open);
+  }
+  function torusGeo(R, r, rs, ts, arc) {
+    return new THREE.TorusGeometry(R, r, rs || 7, ts || 20, arc === undefined ? Math.PI * 2 : arc);
+  }
+  function coneGeo(r, h, seg) {
+    return new THREE.ConeGeometry(r, h, seg || 10);
+  }
+  function latheGeo(pts, seg) {
+    var v = [];
+    for (var i = 0; i < pts.length; i++) v.push(new THREE.Vector2(pts[i][0], pts[i][1]));
+    return new THREE.LatheGeometry(v, seg || 20);
+  }
+  function roundedRectShape(w, h, r) {
+    r = Math.max(0.001, Math.min(r, w * 0.45, h * 0.45));
+    var s = new THREE.Shape(), x = -w / 2, y = -h / 2;
+    s.moveTo(x + r, y);
+    s.lineTo(x + w - r, y);
+    s.quadraticCurveTo(x + w, y, x + w, y + r);
+    s.lineTo(x + w, y + h - r);
+    s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    s.lineTo(x + r, y + h);
+    s.quadraticCurveTo(x, y + h, x, y + h - r);
+    s.lineTo(x, y + r);
+    s.quadraticCurveTo(x, y, x + r, y);
+    return s;
+  }
+  function roundedBoxGeo(w, h, d, r) {
+    r = Math.min(r === undefined ? 0.02 : r, w * 0.42, h * 0.42, d * 0.42);
+    var shape = roundedRectShape(Math.max(0.002, w - 2 * r), Math.max(0.002, d - 2 * r), r * 0.55);
+    var geo = new THREE.ExtrudeGeometry(shape, {
+      depth: Math.max(0.002, h - 2 * r), bevelEnabled: true,
+      bevelThickness: r, bevelSize: r, bevelSegments: 2, curveSegments: 4
+    });
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(0, r - h / 2, 0);
+    return geo;
+  }
+  function roundedPolyShape(points, r) {
+    var s = new THREE.Shape(), n = points.length;
+    for (var i = 0; i < n; i++) {
+      var prev = points[(i - 1 + n) % n], cur = points[i], next = points[(i + 1) % n];
+      var v1 = [prev[0] - cur[0], prev[1] - cur[1]], v2 = [next[0] - cur[0], next[1] - cur[1]];
+      var l1 = Math.sqrt(v1[0] * v1[0] + v1[1] * v1[1]) || 1;
+      var l2 = Math.sqrt(v2[0] * v2[0] + v2[1] * v2[1]) || 1;
+      var t = Math.min(r / l1, r / l2, 0.4);
+      var p1 = [cur[0] + v1[0] * t, cur[1] + v1[1] * t];
+      var p2 = [cur[0] + v2[0] * t, cur[1] + v2[1] * t];
+      if (i === 0) s.moveTo(p1[0], p1[1]); else s.lineTo(p1[0], p1[1]);
+      s.quadraticCurveTo(cur[0], cur[1], p2[0], p2[1]);
+    }
+    s.closePath();
+    return s;
+  }
+  // 水平三角厚片（底面 y=0）
+  function triSlabGeo(w, d, h, r) {
+    var shape = roundedPolyShape([[-w / 2, -d / 2], [w / 2, -d / 2], [0, d / 2]], r || 0.04);
+    var b = Math.min(0.012, h * 0.3);
+    var geo = new THREE.ExtrudeGeometry(shape, {
+      depth: Math.max(0.002, h - 2 * b), bevelEnabled: true,
+      bevelThickness: b, bevelSize: b, bevelSegments: 2, curveSegments: 5
+    });
+    geo.rotateX(-Math.PI / 2);
+    geo.translate(0, b, 0);
+    return geo;
+  }
+  // 直立三角厚片（底面 y=0，厚度沿 z 居中）
+  function uprightTriGeo(w, h, thick, r) {
+    var shape = roundedPolyShape([[-w / 2, 0], [w / 2, 0], [0, h]], r || 0.045);
+    var b = Math.min(0.03, thick * 0.28);
+    var geo = new THREE.ExtrudeGeometry(shape, {
+      depth: Math.max(0.002, thick - 2 * b), bevelEnabled: true,
+      bevelThickness: b, bevelSize: b, bevelSegments: 2, curveSegments: 5
+    });
+    geo.translate(0, b, -(thick / 2 - b));
+    return geo;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 道具通用部件
+  // ---------------------------------------------------------------------------
+  var C = {
+    bread: 0xE8C287, breadCrust: 0xD19E5E, lettuce: 0x86C46A, tomato: 0xE8695A,
+    ham: 0xECA08E, cheese: 0xF7C85B, pepperoni: 0xD85C4A, nori: 0x364D3C,
+    rice: 0xF8F5EC, cream: 0xFBF6EB, milk: 0xF8F6EE, soy: 0xEFE2C2,
+    orange: 0xFFA93B, lemon: 0xFFD35C, watermelon: 0xF46E6E,
+    teaGreen: 0x8DBE72, teaBlack: 0xA95C3C, matcha: 0x88C478,
+    deepGreen: 0x5C9A55,
+    straw: P.towelBlue || 0x8FD3E8, copper: 0xC4825C, foam: 0xFFFCF4,
+    iron: 0xB8C2C0, cork: 0xD9A96E, skinPink: 0xF3A9A0, dark: 0x3A302B
+  };
+  var DOUBLE = { side: THREE.DoubleSide };
+
+  function makePlate(r, color) {
+    var g = group(null);
+    add(g, latheGeo([
+      [0, 0], [r * 0.62, 0], [r * 0.88, 0.012], [r, 0.042],
+      [r * 0.94, 0.052], [r * 0.72, 0.026], [0, 0.024]
+    ], 20), mat(color || P.lightWood || 0xE8C79B, 0.85, DOUBLE));
+    return g;
+  }
+  function makeBowl(rTop, h, color, stripe) {
+    var g = group(null), rBot = rTop * 0.62;
+    add(g, latheGeo([
+      [0, 0], [rBot * 0.85, 0], [rBot, 0.018], [rTop * 0.94, h * 0.72],
+      [rTop, h], [rTop * 0.93, h + 0.012], [rTop * 0.87, h - 0.015],
+      [rBot * 0.78, 0.04], [0, 0.038]
+    ], 20), mat(color, 0.86, DOUBLE));
+    if (stripe) add(g, torusGeo(rTop * 0.96, 0.011, 6, 20), stripe, 0, h * 0.82, 0, Math.PI / 2, 0, 0);
+    return g;
+  }
+  function makeGlass(rTop, rBot, h, liquidColor, liquidH) {
+    var g = group(null);
+    add(g, cylGeo(rTop, rBot, h, 18, true), glass(C.foam), 0, h / 2, 0);
+    add(g, cylGeo(rBot, rBot, 0.018, 18), glass(C.foam), 0, 0.009, 0);
+    add(g, torusGeo(rTop, 0.011, 6, 20), glass(C.foam), 0, h, 0, Math.PI / 2, 0, 0);
+    if (liquidColor && liquidH) {
+      var lh = Math.min(liquidH, h - 0.04);
+      add(g, cylGeo(rTop * 0.86, rBot * 0.86, lh, 16), clay(liquidColor), 0, 0.02 + lh / 2, 0);
+      add(g, ellipGeo(rTop * 0.86, 0.008, rTop * 0.86), mat(liquidColor, 0.72), 0, 0.02 + lh, 0);
+    }
+    return g;
+  }
+  function makeStraw(color, height, tilt, stripeColor) {
+    var g = group(null), n = 5, seg = height / n;
+    for (var i = 0; i < n; i++) {
+      add(g, cylGeo(0.011, 0.011, seg + 0.002, 8), i % 2 ? (stripeColor || C.cream) : color,
+        0, seg * (i + 0.5), 0);
+    }
+    g.rotation.z = tilt || 0;
+    return g;
+  }
+  function makeCitrusWheel(color, rind, r) {
+    var g = group(null);
+    add(g, cylGeo(r, r, 0.018, 16), clay(color), 0, 0, 0, Math.PI / 2, 0, 0);
+    add(g, torusGeo(r - 0.008, 0.012, 6, 18), clay(rind), 0, 0, 0, 0, 0, 0);
+    for (var i = 0; i < 4; i++) {
+      add(g, roundedBoxGeo(r * 1.55, 0.006, 0.008, 0.002), C.cream, 0, 0, 0.011, 0, 0, i * Math.PI / 4);
+    }
+    return g;
+  }
+  function makeIceCubes(parent, count, y, spread, r) {
+    var s = r || 0.055;
+    for (var i = 0; i < count; i++) {
+      var a = i * 2.399, d = spread * (0.35 + 0.65 * ((i % 3) / 2));
+      add(parent, roundedBoxGeo(s, s, s, s * 0.22), foam(C.foam),
+        Math.cos(a) * d, y + (i % 2) * 0.02, Math.sin(a) * d,
+        0.25 * i, 0.4 * i, 0.18 * i);
+    }
+  }
+  function makeBubbles(parent, count, cx, cy, cz) {
+    for (var i = 0; i < count; i++) {
+      var r = 0.026 + (i % 3) * 0.012;
+      add(parent, ellipGeo(r, r, r, 10, 8), foam(C.foam),
+        cx + Math.cos(i * 2.1) * 0.11, cy + i * 0.055, cz + Math.sin(i * 2.1) * 0.08);
+    }
+  }
+  function makeSteam(parent, cx, cy, cz) {
+    for (var i = 0; i < 3; i++) {
+      var x = cx + (i - 1) * 0.08, h = 0.11 + (i % 2) * 0.04;
+      var wisp = group(parent, x, cy, cz + (i - 1) * 0.02);
+      add(wisp, ellipGeo(0.016, h * 0.5, 0.016, 8, 7), foam(C.foam), 0.01, h * 0.35, 0, 0, 0, -0.22);
+      add(wisp, ellipGeo(0.013, h * 0.4, 0.013, 8, 7), foam(C.foam), -0.015, h * 0.85, 0, 0, 0, 0.26);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 20 件道具构建器（底部中心 y=0，最大尺寸约 0.42~0.68）
+  // ---------------------------------------------------------------------------
+  var ITEM_BUILDERS = {};
+
+  ITEM_BUILDERS.sandwich = function () {
+    var g = group(null), y = 0;
+    var layers = [
+      { c: C.breadCrust, h: 0.055, w: 0.52, d: 0.34 },
+      { c: C.lettuce, h: 0.028, w: 0.55, d: 0.36 },
+      { c: C.tomato, h: 0.024, w: 0.50, d: 0.32 },
+      { c: C.ham, h: 0.026, w: 0.51, d: 0.33 },
+      { c: C.bread, h: 0.058, w: 0.52, d: 0.34 }
+    ];
+    for (var i = 0; i < layers.length; i++) {
+      var L = layers[i];
+      add(g, triSlabGeo(L.w, L.d, L.h, 0.045), L.c, 0, y, 0);
+      y += L.h;
+    }
+    // 生菜褶边露出
+    for (var j = -1; j <= 1; j++) {
+      ellip(g, C.lettuce, 0.042, 0.018, 0.036, j * 0.15, 0.075, 0.155);
+    }
+    for (var k = 0; k < 3; k++) ellip(g, C.bread, 0.012, 0.006, 0.012, -0.08 + k * 0.08, y + 0.002, -0.06);
+    return g;
+  };
+
+  ITEM_BUILDERS.steamedbun = function () {
+    var g = group(null);
+    var geo = new THREE.SphereGeometry(1, 20, 14);
+    var pos = geo.attributes.position;
+    for (var i = 0; i < pos.count; i++) {
+      var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      if (y < -0.55) y = -0.55 + (y + 0.55) * 0.18; // 平底
+      pos.setXYZ(i, x * 0.23, y * 0.215 + 0.135, z * 0.23);
+    }
+    geo.computeVertexNormals();
+    add(g, geo, C.rice, 0, 0, 0);
+    // 顶部褶皱
+    for (var k = 0; k < 8; k++) {
+      var a = (k / 8) * Math.PI * 2;
+      var pleat = ellip(g, 0xEDE1C8, 0.016, 0.048, 0.012,
+        Math.cos(a) * 0.085, 0.325, Math.sin(a) * 0.085,
+        0, -a, 0);
+      pleat.rotation.y = -a;
+      pleat.rotation.z = 0.35;
+    }
+    ellip(g, C.rice, 0.048, 0.026, 0.048, 0, 0.355, 0);
+    return g;
+  };
+
+  ITEM_BUILDERS.orangejuice = function () {
+    var g = group(null);
+    var glassG = makeGlass(0.125, 0.105, 0.44, C.orange, 0.34);
+    g.add(glassG);
+    makeIceCubes(g, 3, 0.32, 0.06, 0.048);
+    var straw = makeStraw(P.coral || 0xFF8B6B, 0.24, 0.24, C.cream);
+    straw.position.set(0.045, 0.30, -0.02);
+    g.add(straw);
+    var wheel = makeCitrusWheel(C.lemon, 0xE8A93B, 0.072);
+    wheel.position.set(0.11, 0.43, 0.055);
+    wheel.rotation.set(0.25, -0.35, 0.15);
+    g.add(wheel);
+    return g;
+  };
+
+  ITEM_BUILDERS.milk = function () {
+    var g = group(null);
+    add(g, latheGeo([
+      [0, 0], [0.10, 0], [0.115, 0.02], [0.115, 0.28],
+      [0.095, 0.33], [0.055, 0.38], [0.055, 0.45],
+      [0.062, 0.465], [0.048, 0.465], [0.046, 0.38],
+      [0.088, 0.32], [0.102, 0.27], [0.102, 0.03], [0, 0.03]
+    ], 18), glass(C.foam));
+    add(g, cylGeo(0.099, 0.099, 0.29, 16), clay(C.milk), 0, 0.175, 0);
+    add(g, ellipGeo(0.099, 0.008, 0.099), mat(C.milk, 0.78), 0, 0.32, 0);
+    add(g, torusGeo(0.058, 0.014, 6, 18), clay(C.straw), 0, 0.405, 0, Math.PI / 2, 0, 0);
+    add(g, cylGeo(0.062, 0.062, 0.038, 14), clay(C.straw), 0, 0.478, 0);
+    return g;
+  };
+
+  ITEM_BUILDERS.soymilk = function () {
+    var g = group(null);
+    g.add(makePlate(0.175, P.whitewash || C.cream));
+    var cup = makeBowl(0.135, 0.30, C.soy, null);
+    cup.position.y = 0.025;
+    g.add(cup);
+    add(g, cylGeo(0.116, 0.095, 0.012, 16), clay(C.cream), 0, 0.29, 0);
+    add(g, torusGeo(0.095, 0.016, 6, 16), clay(C.straw), 0.145, 0.18, 0, 0, 0, 0);
+    // 豆香点缀
+    for (var i = 0; i < 4; i++) {
+      var a = i * 1.65;
+      ellip(g, 0xD9B87C, 0.014, 0.008, 0.011, Math.cos(a) * 0.05, 0.298, Math.sin(a) * 0.05, 0, a, 0);
+    }
+    return g;
+  };
+
+  ITEM_BUILDERS.towel = function () {
+    var g = group(null);
+    add(g, roundedBoxGeo(0.44, 0.085, 0.34, 0.032), clay(P.towelBlue || C.straw), 0, 0.045, 0);
+    add(g, roundedBoxGeo(0.42, 0.075, 0.32, 0.028), clay(0xA8DFEE), 0.01, 0.125, 0.005);
+    add(g, roundedBoxGeo(0.43, 0.014, 0.05, 0.006), clay(C.cream), 0.01, 0.16, 0.10);
+    // 卷起的上层毛巾
+    var roll = group(g, -0.02, 0.265, -0.01);
+    add(roll, cylGeo(0.105, 0.105, 0.34, 18), clay(P.towelBlue || C.straw), 0, 0, 0, 0, 0, Math.PI / 2);
+    for (var s = -1; s <= 1; s += 2) {
+      add(roll, torusGeo(0.068, 0.011, 6, 18), clay(C.cream), 0, 0, s * 0.172);
+      add(roll, torusGeo(0.036, 0.010, 6, 14), clay(0xA8DFEE), 0, 0, s * 0.174);
+    }
+    add(roll, roundedBoxGeo(0.035, 0.215, 0.025, 0.008), clay(C.cream), 0.05, 0, 0);
+    return g;
+  };
+
+  ITEM_BUILDERS.bathbucket = function () {
+    var g = group(null);
+    add(g, cylGeo(0.19, 0.16, 0.24, 18), clay(P.honeyWood || C.cork), 0, 0.12, 0);
+    add(g, torusGeo(0.185, 0.016, 6, 20), clay(P.lightWood || 0xE8C79B), 0, 0.24, 0, Math.PI / 2, 0, 0);
+    add(g, torusGeo(0.173, 0.011, 6, 20), clay(C.iron), 0, 0.075, 0, Math.PI / 2, 0, 0);
+    add(g, torusGeo(0.186, 0.011, 6, 20), clay(C.iron), 0, 0.20, 0, Math.PI / 2, 0, 0);
+    add(g, cylGeo(0.165, 0.165, 0.012, 16), clay(0xB07A4A), 0, 0.212, 0);
+    // 木刷斜靠桶沿
+    var brush = group(g, 0.07, 0.22, -0.02, 0.15, 0.3, -0.38);
+    add(brush, cylGeo(0.015, 0.016, 0.28, 10), clay(P.lightWood || 0xE8C79B), 0, 0.11, 0);
+    add(brush, roundedBoxGeo(0.09, 0.05, 0.07, 0.018), clay(C.cork), 0, -0.03, 0);
+    add(brush, roundedBoxGeo(0.08, 0.025, 0.06, 0.008), clay(0xE6C99B), 0, -0.065, 0);
+    // 浅色海绵露出
+    add(g, roundedBoxGeo(0.11, 0.09, 0.09, 0.028), clay(0xF7DA7B), -0.075, 0.255, 0.045, 0, 0.3, 0.2);
+    return g;
+  };
+
+  ITEM_BUILDERS.sponge = function () {
+    var g = group(null);
+    add(g, roundedBoxGeo(0.44, 0.24, 0.32, 0.075), clay(0xF7DA7B), 0, 0.12, 0, 0, 0.12, 0);
+    for (var i = 0; i < 6; i++) {
+      var x = -0.14 + (i % 3) * 0.14, z = (i < 3 ? -0.07 : 0.08);
+      ellip(g, 0xE7C05D, 0.018, 0.009, 0.018, x, 0.242, z);
+    }
+    add(g, roundedBoxGeo(0.30, 0.018, 0.06, 0.008), clay(P.towelBlue || C.straw), 0, 0.12, 0.155);
+    makeBubbles(g, 5, 0.06, 0.31, 0.02);
+    return g;
+  };
+
+  ITEM_BUILDERS.pizza = function () {
+    var g = group(null);
+    g.add(makePlate(0.26, P.lightWood || 0xE8C79B));
+    add(g, triSlabGeo(0.48, 0.36, 0.035, 0.03), clay(C.breadCrust), 0, 0.045, 0);
+    add(g, triSlabGeo(0.44, 0.33, 0.024, 0.025), clay(C.cheese), 0, 0.078, 0);
+    // 厚饼边（三角底边处）
+    add(g, roundedBoxGeo(0.47, 0.055, 0.06, 0.026), clay(C.bread), 0, 0.083, 0.155);
+    for (var i = 0; i < 3; i++) {
+      var z = 0.09 - i * 0.085, r = 0.045 - i * 0.006;
+      add(g, cylGeo(r, r, 0.016, 14), clay(C.pepperoni), (i - 1) * 0.085, 0.104, z);
+    }
+    ellip(g, C.lettuce, 0.035, 0.008, 0.022, -0.11, 0.105, 0.02, 0, 0.5, 0);
+    ellip(g, C.lettuce, 0.032, 0.008, 0.020, 0.12, 0.105, -0.02, 0, -0.6, 0);
+    return g;
+  };
+
+  ITEM_BUILDERS.noodles = function () {
+    var g = group(null);
+    g.add(makeBowl(0.22, 0.19, P.darkWood || 0x9C6B44, P.lightWood || 0xE8C79B));
+    add(g, cylGeo(0.185, 0.16, 0.02, 16), clay(0xD8B77A), 0, 0.175, 0);
+    for (var i = 0; i < 5; i++) {
+      var a = i * 1.25;
+      add(g, torusGeo(0.055 + (i % 2) * 0.02, 0.018, 6, 14, Math.PI * 1.6),
+        clay(0xF0D89E),
+        Math.cos(a) * 0.055, 0.20 + (i % 2) * 0.022, Math.sin(a) * 0.05,
+        Math.PI / 2 + 0.2, a, 0);
+    }
+    ellip(g, C.lettuce, 0.032, 0.008, 0.024, -0.07, 0.232, 0.03);
+    add(g, cylGeo(0.03, 0.03, 0.012, 12), clay(0xF1B9C0), 0.075, 0.225, 0.035, 0.35, 0, 0.2);
+    var sticks = group(g, 0, 0.25, -0.02, 0, 0.18, 0.12);
+    for (var s = -1; s <= 1; s += 2) {
+      add(sticks, cylGeo(0.007, 0.009, 0.44, 8), clay(P.lightWood || 0xE8C79B),
+        s * 0.018, 0.02, s * 0.012, Math.PI / 2 - 0.42, 0, 0);
+    }
+    return g;
+  };
+
+  ITEM_BUILDERS.rice = function () {
+    var g = group(null);
+    g.add(makeBowl(0.205, 0.17, P.whitewash || C.cream, C.straw));
+    add(g, ellipGeo(0.185, 0.115, 0.185, 16, 10), clay(C.rice), 0, 0.18, 0);
+    for (var i = 0; i < 7; i++) {
+      var a = i * 0.9;
+      ellip(g, C.rice, 0.035, 0.018, 0.022, Math.cos(a) * 0.10, 0.255, Math.sin(a) * 0.10, 0, a, 0);
+    }
+    ellip(g, C.tomato, 0.026, 0.018, 0.026, 0, 0.292, 0);
+    return g;
+  };
+
+  ITEM_BUILDERS.warmsoup = function () {
+    var g = group(null);
+    g.add(makeBowl(0.215, 0.18, C.copper, P.lightWood || 0xE8C79B));
+    add(g, cylGeo(0.188, 0.17, 0.015, 18), clay(0xD89B5B), 0, 0.16, 0);
+    ellip(g, C.tomato, 0.032, 0.012, 0.028, -0.07, 0.17, 0.04, 0, 0.4, 0);
+    ellip(g, C.lettuce, 0.035, 0.010, 0.020, 0.065, 0.17, -0.04, 0, -0.7, 0);
+    ellip(g, 0xF2D28B, 0.024, 0.012, 0.022, 0.02, 0.17, 0.085);
+    makeSteam(g, 0, 0.22, 0);
+    return g;
+  };
+
+  ITEM_BUILDERS.greentea = function () {
+    var g = group(null);
+    g.add(makePlate(0.20, P.lightWood || 0xE8C79B));
+    var cup = makeBowl(0.135, 0.31, 0xEDE7D5, C.teaGreen);
+    cup.position.y = 0.03;
+    g.add(cup);
+    add(g, cylGeo(0.118, 0.105, 0.012, 16), clay(C.teaGreen), 0, 0.31, 0);
+    ellip(g, C.lettuce, 0.032, 0.008, 0.018, 0.045, 0.318, -0.03, 0, 0.6, 0);
+    return g;
+  };
+
+  ITEM_BUILDERS.blacktea = function () {
+    var g = group(null);
+    g.add(makePlate(0.20, P.whitewash || C.cream));
+    var cup = makeBowl(0.13, 0.26, P.whitewash || C.cream, C.copper);
+    cup.position.y = 0.03;
+    g.add(cup);
+    add(g, cylGeo(0.112, 0.098, 0.012, 16), clay(C.teaBlack), 0, 0.265, 0);
+    add(g, torusGeo(0.055, 0.014, 6, 16, Math.PI * 1.55), clay(P.whitewash || C.cream),
+      0.145, 0.17, 0, 0, 0, -Math.PI * 0.78);
+    var lemon = makeCitrusWheel(C.lemon, 0xE8A93B, 0.048);
+    lemon.position.set(-0.11, 0.07, 0.11);
+    lemon.rotation.set(-0.4, 0.3, 0.1);
+    g.add(lemon);
+    return g;
+  };
+
+  ITEM_BUILDERS.lemonade = function () {
+    var g = group(null);
+    g.add(makeGlass(0.11, 0.095, 0.47, C.lemon, 0.36));
+    makeIceCubes(g, 3, 0.34, 0.05, 0.045);
+    var straw = makeStraw(P.seafoam || C.straw, 0.24, -0.22, C.cream);
+    straw.position.set(-0.04, 0.30, 0.01);
+    g.add(straw);
+    var wheel = makeCitrusWheel(C.lemon, 0xE8A93B, 0.082);
+    wheel.position.set(-0.09, 0.455, 0.04);
+    wheel.rotation.set(0.18, 0.35, -0.12);
+    g.add(wheel);
+    return g;
+  };
+
+  ITEM_BUILDERS.watermelon = function () {
+    var g = group(null);
+    g.add(makeGlass(0.115, 0.10, 0.44, C.watermelon, 0.34));
+    makeIceCubes(g, 2, 0.31, 0.045, 0.045);
+    var straw = makeStraw(C.lettuce, 0.22, 0.18, C.cream);
+    straw.position.set(0.04, 0.29, -0.01);
+    g.add(straw);
+    // 杯沿西瓜块
+    var wedge = group(g, -0.075, 0.43, 0.05, 0.1, -0.3, -0.25);
+    add(wedge, triSlabGeo(0.17, 0.11, 0.045, 0.02), C.watermelon, 0, 0, 0);
+    add(wedge, roundedBoxGeo(0.17, 0.048, 0.035, 0.014), C.deepGreen || C.lettuce, 0, 0.02, -0.055);
+    ellip(wedge, C.dark, 0.008, 0.006, 0.008, -0.03, 0.048, 0.0);
+    ellip(wedge, C.dark, 0.008, 0.006, 0.008, 0.03, 0.048, 0.012);
+    return g;
+  };
+
+  ITEM_BUILDERS.riceball = function () {
+    var g = group(null);
+    add(g, uprightTriGeo(0.42, 0.38, 0.22, 0.055), C.rice, 0, 0, 0);
+    add(g, roundedBoxGeo(0.145, 0.15, 0.235, 0.025), C.nori, 0, 0.085, 0);
+    for (var i = 0; i < 5; i++) {
+      var a = i * 1.3;
+      ellip(g, 0xD9C7A3, 0.008, 0.005, 0.008, Math.cos(a) * 0.11, 0.23 + (i % 2) * 0.05, 0.108);
+    }
+    return g;
+  };
+
+  ITEM_BUILDERS.dango = function () {
+    var g = group(null);
+    add(g, cylGeo(0.009, 0.011, 0.60, 8), P.lightWood || 0xE8C79B, 0, 0.30, 0);
+    add(g, coneGeo(0.014, 0.045), P.lightWood || 0xE8C79B, 0, 0.615, 0);
+    var colors = [0xF3B6C6, C.cream, 0x9CCB85];
+    for (var i = 0; i < 3; i++) {
+      ellip(g, colors[i], 0.082, 0.072, 0.082, 0, 0.16 + i * 0.145, 0);
+    }
+    ellip(g, C.lettuce, 0.05, 0.012, 0.025, 0.055, 0.055, 0.02, 0, 0.3, -0.25);
+    return g;
+  };
+
+  ITEM_BUILDERS.icedmatcha = function () {
+    var g = group(null);
+    add(g, cylGeo(0.12, 0.102, 0.46, 18, true), glass(C.foam), 0, 0.23, 0);
+    add(g, cylGeo(0.102, 0.102, 0.018, 18), glass(C.foam), 0, 0.009, 0);
+    add(g, torusGeo(0.12, 0.011, 6, 20), glass(C.foam), 0, 0.46, 0, Math.PI / 2, 0, 0);
+    add(g, cylGeo(0.098, 0.086, 0.19, 16), clay(0xDCEDC8), 0, 0.115, 0);
+    add(g, cylGeo(0.102, 0.098, 0.20, 16), clay(C.matcha), 0, 0.31, 0);
+    makeIceCubes(g, 3, 0.37, 0.05, 0.045);
+    ellip(g, C.foam, 0.095, 0.014, 0.095, 0, 0.415, 0);
+    var straw = makeStraw(C.deepGreen || C.lettuce, 0.22, -0.18, C.cream);
+    straw.position.set(-0.04, 0.32, 0.01);
+    g.add(straw);
+    return g;
+  };
+
+  ITEM_BUILDERS.bathbrush = function () {
+    var g = group(null);
+    var head = group(g, -0.08, 0.063, 0.01, 0, -0.25, 0.08);
+    add(head, ellipGeo(0.17, 0.038, 0.12, 16, 10), clay(P.honeyWood || C.cork), 0, 0.015, 0);
+    for (var i = 0; i < 5; i++) {
+      for (var j = 0; j < 3; j++) {
+        var x = -0.10 + i * 0.05, z = -0.06 + j * 0.06;
+        if ((x / 0.16) * (x / 0.16) + (z / 0.11) * (z / 0.11) > 1) continue;
+        add(head, cylGeo(0.011, 0.013, 0.055, 6), clay(0xE7C99B), x, -0.035, z);
+      }
+    }
+    var handle = group(g, 0.04, 0.12, -0.01, 0, -0.25, -0.55);
+    add(handle, cylGeo(0.022, 0.026, 0.42, 12), clay(P.lightWood || 0xE8C79B), 0, 0.21, 0);
+    add(handle, torusGeo(0.026, 0.008, 6, 12), clay(C.cork), 0, 0.43, 0, Math.PI / 2, 0, 0);
+    return g;
+  };
+
+  function buildItem(id) {
+    var fn = ITEM_BUILDERS[id];
+    var g = fn ? fn() : (function () {
+      var x = group(null);
+      add(x, roundedBoxGeo(0.45, 0.45, 0.45, 0.08), clay(P.skyBlue || C.straw), 0, 0.225, 0);
+      return x;
+    })();
+    g.userData.itemId = id;
+    g.userData.pick = { type: 'item', itemId: id };
+    return g;
+  }
+
+  // ---------------------------------------------------------------------------
+  // 动物通用部件：脸 / 耳朵 / 草帽 / 围巾 / 尾巴
+  // ---------------------------------------------------------------------------
+  var A = {
+    tanukiFur: 0xB58763, tanukiDark: 0x5C4639, tanukiBelly: 0xF2E5CE,
+    bunnyFur: 0xF7F1E3, bunnyPink: 0xF2B6BD,
+    hedgehogFur: 0xC9A27E, spikeA: 0x8B6244, spikeB: 0xA97955,
+    foxFur: 0xE58050, foxDark: 0x9C5238, foxCream: 0xFBF3E8,
+    deerFur: 0xD8A678, deerAntler: 0x9C6B44,
+    squirrelFur: 0xC57D4E, squirrelLight: 0xE7B98C,
+    duckWhite: 0xF9F6EE, gullGray: 0xA9B6BE, beak: 0xF2A24B,
+    eye: 0x2F2724, blush: 0xF2A6A0, strawHat: 0xE8C78A
+  };
+
+  function makeFace(head, R, opts) {
+    opts = opts || {};
+    var eyeX = R * (opts.eyeSpread || 0.38), eyeY = R * (opts.eyeY === undefined ? 0.09 : opts.eyeY);
+    var eyeZ = R * (opts.eyeZ || 0.84), eyeR = R * (opts.eyeR || 0.155);
+    for (var s = -1; s <= 1; s += 2) {
+      if (opts.mask) {
+        ellip(head, opts.mask, eyeR * 1.9, eyeR * 1.45, eyeR * 0.55,
+          s * eyeX, eyeY - R * 0.02, eyeZ - eyeR * 0.35, 0, 0, s * 0.12);
+      }
+      ellip(head, A.eye, eyeR, eyeR * 1.08, eyeR * 0.8, s * eyeX, eyeY, eyeZ);
+      ellip(head, 0xFFFDF8, eyeR * 0.34, eyeR * 0.36, eyeR * 0.25,
+        s * eyeX + eyeR * 0.28, eyeY + eyeR * 0.34, eyeZ + eyeR * 0.58);
+      ellip(head, A.blush, R * 0.15, R * 0.095, R * 0.05,
+        s * R * (opts.blushX || 0.60), -R * 0.16, R * 0.70, 0, 0, s * 0.1);
+    }
+    if (opts.nose !== false) {
+      ellip(head, opts.noseColor || A.eye, R * 0.12, R * 0.085, R * 0.09, 0, -R * 0.09, R * 0.95);
+    }
+    var smile = add(head, torusGeo(R * 0.16, R * 0.036, 6, 12, Math.PI),
+      A.eye, 0, -R * 0.20, R * 0.92, 0, 0, Math.PI);
+    smile.scale.z = 0.6;
+  }
+
+  function makeRoundEars(head, R, fur, inner, yFactor, xFactor) {
+    var ears = [];
+    for (var s = -1; s <= 1; s += 2) {
+      var pivot = group(head, s * R * (xFactor || 0.74), R * (yFactor || 0.72), -R * 0.02);
+      ellip(pivot, fur, R * 0.30, R * 0.34, R * 0.20, 0, 0, 0, 0, 0, -s * 0.15);
+      ellip(pivot, inner, R * 0.18, R * 0.21, R * 0.10, 0, -R * 0.01, R * 0.13, 0, 0, -s * 0.15);
+      ears.push(pivot);
+    }
+    return ears;
+  }
+
+  function makeStrawHat(head, R, tilt) {
+    var h = group(head, 0, R * 0.82, -R * 0.04, tilt ? tilt[0] : -0.08, 0, tilt ? tilt[1] : 0.10);
+    var k = R / 0.24;
+    h.scale.set(k, k, k);
+    add(h, cylGeo(0.34, 0.36, 0.036, 20), A.strawHat, 0, 0, 0);
+    add(h, torusGeo(0.35, 0.015, 6, 22), P.honeyWood || 0xD9A96E, 0, 0, 0, Math.PI / 2, 0, 0);
+    add(h, cylGeo(0.17, 0.20, 0.13, 18), A.strawHat, 0, 0.075, 0);
+    ellip(h, A.strawHat, 0.17, 0.055, 0.17, 0, 0.14, 0);
+    add(h, torusGeo(0.192, 0.017, 6, 20), P.towelBlue || C.straw, 0, 0.032, 0, Math.PI / 2, 0, 0);
+    return h;
+  }
+
+  function makeScarf(body, bodyRx, bodyRz, neckY, color) {
+    var g = group(body, 0, neckY, bodyRz * 0.12);
+    add(g, torusGeo(bodyRx * 0.72, 0.036, 6, 18), color || P.towelBlue || C.straw, 0, 0, 0, Math.PI / 2, 0, 0);
+    for (var s = -1; s <= 1; s += 2) {
+      add(g, roundedBoxGeo(0.088, 0.25, 0.042, 0.018), color || P.towelBlue || C.straw,
+        s * bodyRx * 0.42, -0.125, bodyRz * 0.58, 0, 0, s * 0.09);
+      add(g, roundedBoxGeo(0.09, 0.025, 0.046, 0.008), C.cream,
+        s * bodyRx * 0.45, -0.225, bodyRz * 0.60, 0, 0, s * 0.09);
+    }
+    return g;
+  }
+
+  function makeFluffyTail(parent, x, y, z, color, tipColor, scale) {
+    var pivot = group(parent, x, y, z);
+    var s = scale || 1;
+    ellip(pivot, color, 0.11 * s, 0.11 * s, 0.16 * s, 0, 0.01 * s, -0.13 * s);
+    ellip(pivot, tipColor || color, 0.125 * s, 0.125 * s, 0.14 * s, 0, 0.04 * s, -0.27 * s);
+    ellip(pivot, color, 0.085 * s, 0.09 * s, 0.11 * s, 0, 0.08 * s, -0.38 * s);
+    return pivot;
+  }
+
+  // 通用坐姿小动物骨架，返回引用以便动画驱动
+  function createCritterBase(cfg) {
+    var root = group(null), body = group(root, 0, 0, 0);
+    var bx = cfg.bodyR[0], by = cfg.bodyR[1], bz = cfg.bodyR[2];
+    var cy = cfg.bodyY, hy = cfg.headY, hz = cfg.headZ || 0.04, hr = cfg.headR;
+
+    ellip(body, cfg.fur, bx, by, bz, 0, cy, 0);
+    ellip(body, cfg.belly, bx * 0.72, by * 0.74, bz * 0.42, 0, cy - by * 0.10, bz * 0.62);
+
+    var head = group(body, 0, hy, hz);
+    ellip(head, cfg.fur, hr, hr * 0.94, hr * 0.95, 0, 0, 0);
+    makeFace(head, hr, cfg.face || {});
+
+    // 手臂/腿（枢轴便于摆动）
+    var armL = group(body, -bx * 0.88, cy + by * 0.24, bz * 0.24);
+    var armR = group(body, bx * 0.88, cy + by * 0.24, bz * 0.24);
+    var armRxy = cfg.armR || [0.082, 0.13, 0.082];
+    ellip(armL, cfg.fur, armRxy[0], armRxy[1], armRxy[2], -0.01, -armRxy[1] * 0.78, 0.015, 0, 0, -0.12);
+    ellip(armR, cfg.fur, armRxy[0], armRxy[1], armRxy[2], 0.01, -armRxy[1] * 0.78, 0.015, 0, 0, 0.12);
+
+    var legL = group(root, -bx * 0.54, 0.18, bz * 0.32);
+    var legR = group(root, bx * 0.54, 0.18, bz * 0.32);
+    var footR = cfg.footR || [0.095, 0.07, 0.115];
+    ellip(legL, cfg.paw || cfg.fur, footR[0], footR[1], footR[2], 0, -0.11, 0.045);
+    ellip(legR, cfg.paw || cfg.fur, footR[0], footR[1], footR[2], 0, -0.11, 0.045);
+
+    return {
+      group: root, body: body, head: head, armL: armL, armR: armR,
+      legL: legL, legR: legR, earL: null, earR: null, tail: null,
+      base: {
+        armL: armL.rotation.z, armR: armR.rotation.z,
+        earL: 0, earR: 0, tailY: 0, tailZ: 0
+      },
+      dims: { bx: bx, by: by, bz: bz, cy: cy, hr: hr, hy: hy }
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 8 种动物
+  // ---------------------------------------------------------------------------
+  var ANIMAL_BUILDERS = {};
+
+  ANIMAL_BUILDERS.tanuki = function () {
+    var r = createCritterBase({
+      fur: A.tanukiFur, belly: A.tanukiBelly, paw: A.tanukiDark,
+      bodyR: [0.30, 0.33, 0.26], bodyY: 0.46, headR: 0.245, headY: 0.92,
+      face: { mask: A.tanukiDark, eyeSpread: 0.38, eyeY: 0.06 }
+    });
+    var ears = makeRoundEars(r.head, r.dims.hr, A.tanukiDark, A.tanukiBelly, 0.78, 0.76);
+    r.earL = ears[0]; r.earR = ears[1];
+    r.base.earL = r.earL.rotation.z; r.base.earR = r.earR.rotation.z;
+    makeStrawHat(r.head, r.dims.hr, [-0.10, 0.11]);
+    makeScarf(r.body, r.dims.bx, r.dims.bz, r.dims.cy + r.dims.by * 0.72);
+    var tail = makeFluffyTail(r.body, 0, r.dims.cy - 0.08, -r.dims.bz * 0.85, A.tanukiFur, A.tanukiBelly, 1.05);
+    for (var i = 0; i < 2; i++) {
+      add(tail, cylGeo(0.115 - i * 0.015, 0.115 - i * 0.015, 0.05, 14),
+        A.tanukiDark, 0, 0.045, -0.15 - i * 0.14, Math.PI / 2, 0, 0);
+    }
+    r.tail = tail;
+    return { ref: r, height: 1.34 };
+  };
+
+  ANIMAL_BUILDERS.bunny = function () {
+    var r = createCritterBase({
+      fur: A.bunnyFur, belly: 0xFFFBF2, paw: A.bunnyFur,
+      bodyR: [0.26, 0.31, 0.24], bodyY: 0.44, headR: 0.225, headY: 0.88,
+      face: { eyeSpread: 0.40, eyeY: 0.06, blushX: 0.62 }
+    });
+    // 长耳朵
+    for (var s = -1; s <= 1; s += 2) {
+      var pivot = group(r.head, s * 0.095, r.dims.hr * 0.80, -0.02, -0.08, 0, -s * 0.13);
+      ellip(pivot, A.bunnyFur, 0.062, 0.21, 0.048, 0, 0.18, 0);
+      ellip(pivot, A.bunnyPink, 0.035, 0.155, 0.025, 0, 0.18, 0.032);
+      if (s < 0) r.earL = pivot; else r.earR = pivot;
+    }
+    r.base.earL = r.earL.rotation.z; r.base.earR = r.earR.rotation.z;
+    r.droop = 1.05;
+    makeStrawHat(r.head, r.dims.hr * 0.95, [-0.16, -0.06]);
+    makeScarf(r.body, r.dims.bx, r.dims.bz, r.dims.cy + r.dims.by * 0.70);
+    r.tail = makeFluffyTail(r.body, 0, r.dims.cy - 0.10, -r.dims.bz * 0.85, A.bunnyFur, null, 0.42);
+    return { ref: r, height: 1.44 };
+  };
+
+  ANIMAL_BUILDERS.hedgehog = function () {
+    var root = group(null), body = group(root, 0, 0, 0);
+    ellip(body, A.hedgehogFur, 0.27, 0.245, 0.27, 0, 0.27, 0);
+    ellip(body, A.tanukiBelly, 0.19, 0.17, 0.10, 0, 0.23, 0.19);
+    var head = group(body, 0, 0.33, 0.17);
+    ellip(head, A.tanukiBelly, 0.175, 0.155, 0.16, 0, 0, 0);
+    ellip(head, A.tanukiBelly, 0.09, 0.075, 0.10, 0, -0.045, 0.135);
+    ellip(head, A.eye, 0.025, 0.02, 0.022, 0, -0.025, 0.225);
+    makeFace(head, 0.175, { eyeSpread: 0.44, eyeY: 0.12, eyeR: 0.14, nose: false, blushX: 0.62 });
+    // 背部刺锥
+    for (var i = 0; i < 30; i++) {
+      var row = Math.floor(i / 10), col = i % 10;
+      var phi = -Math.PI * (0.15 + 0.35 * row) + (col % 2) * 0.12;
+      var theta = (col / 9 - 0.5) * Math.PI * 1.35;
+      var dir = new THREE.Vector3(
+        Math.cos(theta) * Math.cos(phi), Math.max(0.08, Math.sin(theta) * 0.75 + 0.35),
+        Math.sin(phi) * Math.cos(theta) * 0.7 - 0.35
+      );
+      dir.normalize();
+      var h = 0.13 + (i % 4) * 0.022;
+      var spike = add(body, new THREE.ConeGeometry(0.036, h, 7), i % 2 ? A.spikeA : A.spikeB,
+        dir.x * 0.235, 0.27 + dir.y * 0.215, dir.z * 0.235 - 0.015);
+      spike.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    }
+    var ears = makeRoundEars(head, 0.175, A.hedgehogFur, A.bunnyPink, 0.72, 0.78);
+    var armL = group(body, -0.22, 0.23, 0.09), armR = group(body, 0.22, 0.23, 0.09);
+    ellip(armL, A.hedgehogFur, 0.055, 0.085, 0.06, 0, -0.075, 0);
+    ellip(armR, A.hedgehogFur, 0.055, 0.085, 0.06, 0, -0.075, 0);
+    var legL = group(root, -0.12, 0.11, 0.11), legR = group(root, 0.12, 0.11, 0.11);
+    ellip(legL, A.hedgehogFur, 0.06, 0.045, 0.08, 0, -0.065, 0.03);
+    ellip(legR, A.hedgehogFur, 0.06, 0.045, 0.08, 0, -0.065, 0.03);
+    return {
+      height: 0.64,
+      ref: {
+        group: root, body: body, head: head, armL: armL, armR: armR,
+        legL: legL, legR: legR, earL: ears[0], earR: ears[1], tail: null,
+        base: { armL: 0, armR: 0, earL: ears[0].rotation.z, earR: ears[1].rotation.z, tailY: 0, tailZ: 0 },
+        dims: { bx: 0.27, by: 0.245, bz: 0.27, cy: 0.27, hr: 0.175, hy: 0.33 }
+      }
+    };
+  };
+
+  ANIMAL_BUILDERS.fox = function () {
+    var r = createCritterBase({
+      fur: A.foxFur, belly: A.foxCream, paw: A.foxDark,
+      bodyR: [0.27, 0.30, 0.24], bodyY: 0.44, headR: 0.225, headY: 0.87,
+      face: { eyeSpread: 0.38, eyeY: 0.08, blushX: 0.62 }
+    });
+    // 尖耳
+    for (var s = -1; s <= 1; s += 2) {
+      var pivot = group(r.head, s * 0.135, 0.16, -0.02, -0.10, 0, -s * 0.22);
+      var ear = add(pivot, new THREE.ConeGeometry(0.075, 0.20, 4), A.foxFur, 0, 0.09, 0);
+      ear.rotation.y = Math.PI / 4;
+      var inner = add(pivot, new THREE.ConeGeometry(0.045, 0.13, 4), A.foxCream, 0, 0.07, 0.022);
+      inner.rotation.y = Math.PI / 4;
+      add(pivot, new THREE.ConeGeometry(0.030, 0.06, 4), A.foxDark, 0, 0.17, 0).rotation.y = Math.PI / 4;
+      if (s < 0) r.earL = pivot; else r.earR = pivot;
+    }
+    r.base.earL = r.earL.rotation.z; r.base.earR = r.earR.rotation.z;
+    // 白脸颊与浅蓝毛巾
+    ellip(r.head, A.foxCream, 0.095, 0.065, 0.06, -0.13, -0.075, 0.14);
+    ellip(r.head, A.foxCream, 0.095, 0.065, 0.06, 0.13, -0.075, 0.14);
+    makeScarf(r.body, r.dims.bx, r.dims.bz, r.dims.cy + r.dims.by * 0.68);
+    var tail = makeFluffyTail(r.body, 0, r.dims.cy - 0.06, -r.dims.bz * 0.85, A.foxFur, A.foxCream, 1.18);
+    r.tail = tail;
+    return { ref: r, height: 1.20 };
+  };
+
+  ANIMAL_BUILDERS.deer = function () {
+    var r = createCritterBase({
+      fur: A.deerFur, belly: A.foxCream, paw: A.deerAntler,
+      bodyR: [0.26, 0.31, 0.23], bodyY: 0.50, headR: 0.205, headY: 0.96,
+      face: { eyeSpread: 0.40, eyeY: 0.10, blushX: 0.60 }
+    });
+    // 小鹿角
+    for (var s = -1; s <= 1; s += 2) {
+      var a = group(r.head, s * 0.10, 0.19, -0.03, 0, 0, -s * 0.18);
+      add(a, cylGeo(0.015, 0.022, 0.19, 8), A.deerAntler, 0, 0.09, 0);
+      add(a, cylGeo(0.010, 0.015, 0.10, 8), A.deerAntler, s * 0.045, 0.14, 0, 0, 0, -s * 0.65);
+      add(a, cylGeo(0.009, 0.013, 0.08, 8), A.deerAntler, -s * 0.035, 0.07, 0.015, 0, 0, s * 0.55);
+      if (s < 0) r.earL = a; else r.earR = a;
+    }
+    r.base.earL = r.earL.rotation.z; r.base.earR = r.earR.rotation.z;
+    // 叶状耳
+    ellip(r.head, A.deerFur, 0.10, 0.045, 0.035, -0.20, 0.09, -0.02, 0, 0, 0.35);
+    ellip(r.head, A.deerFur, 0.10, 0.045, 0.035, 0.20, 0.09, -0.02, 0, 0, -0.35);
+    // 背部白点
+    for (var i = 0; i < 8; i++) {
+      var side = i % 2 ? 1 : -1, row = Math.floor(i / 2);
+      ellip(r.body, A.foxCream, 0.024, 0.016, 0.018,
+        side * (0.10 + (row % 2) * 0.06), r.dims.cy + 0.08 - row * 0.075, -0.16 - (row % 2) * 0.03);
+    }
+    r.tail = makeFluffyTail(r.body, 0, r.dims.cy - 0.04, -r.dims.bz * 0.85, A.deerFur, A.foxCream, 0.55);
+    return { ref: r, height: 1.34 };
+  };
+
+  ANIMAL_BUILDERS.squirrel = function () {
+    var root = group(null), body = group(root, 0, 0, 0);
+    ellip(body, A.squirrelFur, 0.155, 0.20, 0.145, 0, 0.29, 0);
+    ellip(body, A.tanukiBelly, 0.11, 0.145, 0.07, 0, 0.27, 0.095);
+    var head = group(body, 0, 0.54, 0.045);
+    ellip(head, A.squirrelFur, 0.145, 0.135, 0.135, 0, 0, 0);
+    makeFace(head, 0.145, { eyeSpread: 0.42, eyeY: 0.08, eyeR: 0.16, blushX: 0.62 });
+    var ears = makeRoundEars(head, 0.145, A.squirrelFur, A.bunnyPink, 0.76, 0.70);
+    var armL = group(body, -0.13, 0.34, 0.08), armR = group(body, 0.13, 0.34, 0.08);
+    ellip(armL, A.squirrelFur, 0.048, 0.09, 0.05, 0, -0.075, 0.03, 0, 0, -0.3);
+    ellip(armR, A.squirrelFur, 0.048, 0.09, 0.05, 0, -0.075, 0.03, 0, 0, 0.3);
+    var legL = group(root, -0.085, 0.11, 0.07), legR = group(root, 0.085, 0.11, 0.07);
+    ellip(legL, A.squirrelFur, 0.055, 0.045, 0.075, 0, -0.065, 0.025);
+    ellip(legR, A.squirrelFur, 0.055, 0.045, 0.075, 0, -0.065, 0.025);
+    // 大蓬尾（向上卷曲）
+    var tail = group(body, 0, 0.22, -0.13);
+    ellip(tail, A.squirrelFur, 0.11, 0.12, 0.14, 0, 0.02, -0.10);
+    ellip(tail, A.squirrelFur, 0.135, 0.16, 0.13, 0, 0.14, -0.23, 0.35, 0, 0);
+    ellip(tail, A.squirrelLight, 0.12, 0.15, 0.12, 0, 0.30, -0.25, 0.55, 0, 0);
+    ellip(tail, A.squirrelLight, 0.09, 0.10, 0.09, 0, 0.43, -0.19, 0.7, 0, 0);
+    // 橡果
+    var acorn = group(body, 0, 0.33, 0.16, 0.15, 0, 0);
+    ellip(acorn, 0xC08A54, 0.048, 0.062, 0.048, 0, -0.01, 0);
+    ellip(acorn, A.deerAntler, 0.052, 0.032, 0.052, 0, 0.045, 0);
+    add(acorn, cylGeo(0.007, 0.008, 0.032, 6), A.deerAntler, 0, 0.085, 0);
+    return {
+      height: 0.86,
+      ref: {
+        group: root, body: body, head: head, armL: armL, armR: armR,
+        legL: legL, legR: legR, earL: ears[0], earR: ears[1], tail: tail,
+        base: { armL: 0, armR: 0, earL: ears[0].rotation.z, earR: ears[1].rotation.z, tailY: 0, tailZ: 0 },
+        dims: { bx: 0.155, by: 0.20, bz: 0.145, cy: 0.29, hr: 0.145, hy: 0.54 }
+      }
+    };
+  };
+
+  ANIMAL_BUILDERS.duck = function () {
+    var root = group(null), body = group(root, 0, 0, 0);
+    ellip(body, A.duckWhite, 0.18, 0.155, 0.21, 0, 0.20, 0);
+    ellip(body, 0xFFFDF7, 0.13, 0.10, 0.11, 0, 0.17, 0.14);
+    var head = group(body, 0, 0.41, 0.085);
+    ellip(head, A.duckWhite, 0.135, 0.13, 0.13, 0, 0, 0);
+    makeFace(head, 0.135, { eyeSpread: 0.42, eyeY: 0.14, eyeR: 0.16, nose: false, blushX: 0.62 });
+    add(head, roundedBoxGeo(0.115, 0.036, 0.09, 0.016), A.beak, 0, -0.045, 0.15, 0.12, 0, 0);
+    add(head, roundedBoxGeo(0.095, 0.020, 0.075, 0.010), 0xE28E3E, 0, -0.068, 0.145, 0.12, 0, 0);
+    var armL = group(body, -0.16, 0.23, 0.0), armR = group(body, 0.16, 0.23, 0.0);
+    ellip(armL, A.duckWhite, 0.048, 0.09, 0.13, -0.01, -0.02, 0, 0, 0, -0.12);
+    ellip(armR, A.duckWhite, 0.048, 0.09, 0.13, 0.01, -0.02, 0, 0, 0, 0.12);
+    var legL = group(root, -0.085, 0.065, 0.06), legR = group(root, 0.085, 0.065, 0.06);
+    ellip(legL, A.beak, 0.055, 0.025, 0.075, 0, -0.04, 0.02);
+    ellip(legR, A.beak, 0.055, 0.025, 0.075, 0, -0.04, 0.02);
+    add(body, new THREE.ConeGeometry(0.055, 0.10, 8), A.duckWhite, 0, 0.27, -0.20, -0.9, 0, 0);
+    return {
+      height: 0.56,
+      ref: {
+        group: root, body: body, head: head, armL: armL, armR: armR,
+        legL: legL, legR: legR, earL: null, earR: null, tail: null,
+        base: { armL: 0, armR: 0, earL: 0, earR: 0, tailY: 0, tailZ: 0 },
+        dims: { bx: 0.18, by: 0.155, bz: 0.21, cy: 0.20, hr: 0.135, hy: 0.41 }
+      }
+    };
+  };
+
+  ANIMAL_BUILDERS.seagull = function () {
+    var root = group(null), body = group(root, 0, 0, 0);
+    ellip(body, A.duckWhite, 0.17, 0.16, 0.23, 0, 0.31, 0);
+    ellip(body, A.gullGray, 0.14, 0.10, 0.16, 0, 0.32, -0.10);
+    for (var i = -1; i <= 1; i++) {
+      ellip(body, A.duckWhite, 0.045, 0.02, 0.11, i * 0.055, 0.30, -0.28, 0, i * 0.12, 0);
+    }
+    var head = group(body, 0, 0.56, 0.09);
+    ellip(head, A.duckWhite, 0.125, 0.12, 0.12, 0, 0, 0);
+    makeFace(head, 0.125, { eyeSpread: 0.44, eyeY: 0.14, eyeR: 0.16, nose: false, blushX: 0.62 });
+    add(head, new THREE.ConeGeometry(0.036, 0.13, 10), A.beak, 0, -0.03, 0.155, Math.PI / 2, 0, 0);
+    var armL = group(body, -0.15, 0.35, 0.01), armR = group(body, 0.15, 0.35, 0.01);
+    ellip(armL, A.gullGray, 0.05, 0.105, 0.19, -0.02, -0.02, -0.02, 0, 0, -0.16);
+    ellip(armR, A.gullGray, 0.05, 0.105, 0.19, 0.02, -0.02, -0.02, 0, 0, 0.16);
+    var legL = group(root, -0.075, 0.19, 0.03), legR = group(root, 0.075, 0.19, 0.03);
+    add(legL, cylGeo(0.013, 0.013, 0.17, 8), A.beak, 0, -0.085, 0);
+    add(legR, cylGeo(0.013, 0.013, 0.17, 8), A.beak, 0, -0.085, 0);
+    ellip(legL, A.beak, 0.045, 0.018, 0.065, 0, -0.175, 0.03);
+    ellip(legR, A.beak, 0.045, 0.018, 0.065, 0, -0.175, 0.03);
+    return {
+      height: 0.70,
+      ref: {
+        group: root, body: body, head: head, armL: armL, armR: armR,
+        legL: legL, legR: legR, earL: null, earR: null, tail: null,
+        base: { armL: 0, armR: 0, earL: 0, earR: 0, tailY: 0, tailZ: 0 },
+        dims: { bx: 0.17, by: 0.16, bz: 0.23, cy: 0.31, hr: 0.125, hy: 0.56 }
+      }
+    };
+  };
+
+  // ---------------------------------------------------------------------------
+  // 姿势动画：平滑插值，仅驱动内部关节，不改变 group 静态位置
+  // ---------------------------------------------------------------------------
+  var POSES = ['idle', 'order', 'happy', 'wave', 'sad', 'pet', 'walk'];
+  var CUR_KEYS = ['bob', 'sway', 'headTilt', 'headPitch', 'armL', 'armR',
+    'legL', 'legR', 'armSwing', 'earDroop', 'tailWag', 'bodyPitch', 'breathe'];
+
+  function damp(cur, target, lambda, dt) {
+    return cur + (target - cur) * (1 - Math.exp(-lambda * dt));
+  }
+
+  function buildAnimal(species) {
+    var built = ANIMAL_BUILDERS[species] ? ANIMAL_BUILDERS[species]() : ANIMAL_BUILDERS.tanuki();
+    var r = built.ref, root = r.group;
+    root.userData.pick = { type: 'animal', species: species };
+    root.userData.species = species;
+
+    var pose = 'idle', timeAcc = 0;
+    var cur = {}, target = {};
+    for (var i = 0; i < CUR_KEYS.length; i++) { cur[CUR_KEYS[i]] = 0; target[CUR_KEYS[i]] = 0; }
+
+    function computeTarget(t) {
+      var o = target;
+      for (var k in o) o[k] = 0;
+      o.breathe = 0.014 * Math.sin(t * 2.1);
+      o.sway = 0.035 * Math.sin(t * 1.25);
+      o.headTilt = 0.045 * Math.sin(t * 1.5);
+      o.tailWag = 0.10 * Math.sin(t * 2.2);
+      if (pose === 'order') {
+        o.armR = 0.85 + 0.12 * Math.sin(t * 4.0);
+        o.headTilt = 0.20 + 0.05 * Math.sin(t * 2.2);
+        o.headPitch = -0.06;
+        o.bob = 0.012 * Math.sin(t * 2.6);
+      } else if (pose === 'happy') {
+        o.bob = Math.abs(Math.sin(t * 5.0)) * 0.10;
+        o.armL = 1.05 + 0.16 * Math.sin(t * 6.0);
+        o.armR = 1.05 - 0.16 * Math.sin(t * 6.0);
+        o.sway = 0.11 * Math.sin(t * 3.2);
+        o.headTilt = 0.10 * Math.sin(t * 4.0);
+        o.tailWag = 0.38 * Math.sin(t * 8.0);
+        o.breathe = 0.02 * Math.sin(t * 5.0);
+      } else if (pose === 'wave') {
+        o.armR = 1.30 + 0.35 * Math.sin(t * 7.0);
+        o.headTilt = -0.11 + 0.04 * Math.sin(t * 3.0);
+        o.bob = 0.010 * Math.sin(t * 2.2);
+        o.tailWag = 0.18 * Math.sin(t * 4.0);
+      } else if (pose === 'sad') {
+        o.headPitch = 0.32;
+        o.headTilt = 0.04 * Math.sin(t * 1.1);
+        o.earDroop = 1;
+        o.armL = -0.14;
+        o.armR = -0.14;
+        o.bob = -0.018 + 0.005 * Math.sin(t * 1.4);
+        o.sway = 0;
+        o.tailWag = 0;
+        o.breathe = 0.006 * Math.sin(t * 1.4);
+      } else if (pose === 'pet') {
+        o.bob = Math.abs(Math.sin(t * 4.5)) * 0.04;
+        o.sway = 0.17 * Math.sin(t * 6.0);
+        o.headTilt = 0.13 * Math.sin(t * 5.0);
+        o.armL = 0.38;
+        o.armR = 0.38;
+        o.tailWag = 0.55 * Math.sin(t * 9.0);
+        o.breathe = 0.024 * Math.abs(Math.sin(t * 4.5));
+      } else if (pose === 'walk') {
+        o.legL = 0.42 * Math.sin(t * 6.0);
+        o.legR = -0.42 * Math.sin(t * 6.0);
+        o.armSwing = 0.30 * Math.sin(t * 6.0);
+        o.bob = Math.abs(Math.sin(t * 6.0)) * 0.028;
+        o.sway = 0.055 * Math.sin(t * 6.0);
+        o.bodyPitch = 0.05;
+        o.tailWag = 0.16 * Math.sin(t * 6.0);
+      }
+      return o;
+    }
+
+    function update(dt, time) {
+      var step = Math.max(0, Math.min(0.05, (dt === undefined || dt === null) ? 0.016 : dt));
+      timeAcc = (typeof time === 'number') ? time : timeAcc + step;
+      computeTarget(timeAcc);
+      for (var i = 0; i < CUR_KEYS.length; i++) {
+        var k = CUR_KEYS[i];
+        cur[k] = damp(cur[k], target[k], 9, step);
+      }
+      r.body.position.y = cur.bob;
+      r.body.rotation.y = cur.sway;
+      r.body.rotation.x = cur.bodyPitch;
+      r.body.scale.set(1 - cur.breathe * 0.45, 1 + cur.breathe, 1 - cur.breathe * 0.45);
+      r.head.rotation.z = cur.headTilt;
+      r.head.rotation.x = cur.headPitch;
+      r.armL.rotation.z = r.base.armL - cur.armL;
+      r.armR.rotation.z = r.base.armR + cur.armR;
+      r.armL.rotation.x = cur.armSwing;
+      r.armR.rotation.x = -cur.armSwing;
+      r.legL.rotation.x = cur.legL;
+      r.legR.rotation.x = cur.legR;
+      var droop = r.droop || 0.72;
+      if (r.earL) {
+        r.earL.rotation.z = r.base.earL - cur.earDroop * droop;
+        r.earL.rotation.x = cur.earDroop * 0.22;
+      }
+      if (r.earR) {
+        r.earR.rotation.z = r.base.earR + cur.earDroop * droop;
+        r.earR.rotation.x = cur.earDroop * 0.22;
+      }
+      if (r.tail) r.tail.rotation.y = r.base.tailY + cur.tailWag;
+    }
+
+    return {
+      group: root,
+      setPose: function (name) { pose = POSES.indexOf(name) >= 0 ? name : 'idle'; },
+      update: update,
+      species: species,
+      height: built.height
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // 接口挂载
+  // ---------------------------------------------------------------------------
+  var ITEM_IDS = [
+    'sandwich', 'steamedbun', 'orangejuice', 'milk', 'soymilk', 'towel', 'bathbucket', 'sponge',
+    'pizza', 'noodles', 'rice', 'warmsoup', 'greentea', 'blacktea', 'lemonade', 'watermelon',
+    'riceball', 'dango', 'icedmatcha', 'bathbrush'
+  ];
+  var ANIMAL_IDS = ['tanuki', 'bunny', 'hedgehog', 'fox', 'deer', 'squirrel', 'duck', 'seagull'];
+
+  FSI.Assets = {
+    buildItem: buildItem,
+    buildAnimal: buildAnimal,
+    ITEM_IDS: ITEM_IDS,
+    ANIMAL_IDS: ANIMAL_IDS
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
