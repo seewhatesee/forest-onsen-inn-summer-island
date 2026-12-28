@@ -5,6 +5,7 @@
 
 # WorkBuddy session artifacts
 *.miora
+.workbuddy/
 
 # Archived (superseded) concept renders, large binaries
 concepts/archive_v1/
