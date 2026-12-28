@@ -510,7 +510,13 @@
   }
   function spawnGuest(index, species) {
     if (seats[index] || restActive) return null;
-    var sp = validSpecies(species || pick(CFG.animals || ['tanuki']));
+    // 两位并排客人尽量不同物种，避免画面重复（漫步动物入座时尊重指定物种）
+    var pool = (CFG.animals || ['tanuki']).slice();
+    var other = seats[1 - index];
+    if (!species && other && pool.length > 1) {
+      pool = pool.filter(function (s) { return s !== other.species; });
+    }
+    var sp = validSpecies(species || pick(pool.length ? pool : (CFG.animals || ['tanuki'])));
     var order = generateOrder();
     var pMax = patienceFor();
     var returned = safeCall(world, 'setGuest', [index, sp]);
