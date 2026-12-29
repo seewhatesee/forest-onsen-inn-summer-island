@@ -13,3 +13,5 @@ concepts/archive_v1/
 # Local QA / temp
 node_modules/
 tmp/
+.sheet-materials/
+.*.ref/
