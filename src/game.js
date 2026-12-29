@@ -1128,6 +1128,10 @@
     onToggleStickerBook: toggleStickerBook,
     onOpenStickerBook: openStickerBook,
     onCloseStickerBook: closeStickerBook,
+    // UI 的贴纸册按钮/返回按钮使用这两个名字，必须显式注册，
+    // 否则会落到 UI 的 showStickerBook([]) 兜底而显示 0/14 全灰
+    onOpenStickers: openStickerBook,
+    onCloseStickers: closeStickerBook,
     onToggleMute: toggleMute,
     onMute: toggleMute,
     onSoundToggle: toggleMute,
